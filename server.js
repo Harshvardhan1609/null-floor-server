@@ -64,7 +64,7 @@ io.on('connection',socket=>{
     p.mic=p.running=p.moving=false
     if(room.ai)delete room.ai[p.id]
     if(room.saved.size>=24)room.saved.delete(room.saved.keys().next().value)
-    room.saved.set(token,{player:p,expires:Date.now()+1800000})
+    room.saved.set(token,{owner:room.owners.get(p),player:p,expires:Date.now()+1800000})
     if(!s.players.length)room.emptySince=Date.now()
     else{
       s.host=s.players[0].id
@@ -78,17 +78,20 @@ io.on('connection',socket=>{
     if(typeof reply!=='function')return
     if(room||Date.now()-lastJoin<350)return reply('Wait a moment and retry.')
     lastJoin=Date.now()
+    const owner=reward.identity()
+    if(!owner)return reply('Log in to play.')
     const name=String(data?.name??'').trim().replace(/[\x00-\x1f<>]/g,'').slice(0,16)
     if(!name)return reply('Enter a callsign.')
     let code=String(data?.code??'').trim().toUpperCase()
     if(data?.create===true){
       do{code=Array.from({length:6},()=>alphabet[randomInt(alphabet.length)]).join('')}while(rooms.has(code))
-      rooms.set(code,{saved:new Map(),s:{code,story:data.story===true,shuffle:!data.story&&data.shuffle===true,difficulty:['easy','nightmare'].includes(data.difficulty)?data.difficulty:'normal',host:socket.id,phase:'lobby',players:[]}})
+      rooms.set(code,{owners:new WeakMap(),saved:new Map(),s:{code,story:data.story===true,shuffle:!data.story&&data.shuffle===true,difficulty:['easy','nightmare'].includes(data.difficulty)?data.difficulty:'normal',host:socket.id,phase:'lobby',players:[]}})
     }
     const r=rooms.get(code)
     if(!r)return reply('Room not found. Check the code.')
+    if(r.s.players.some(q=>r.owners.get(q)===owner))return reply('You are already in this room.')
     const saved=r.saved.get(data?.token)
-    const returning=saved&&saved.expires>Date.now()&&saved.player.name===name
+    const returning=saved&&saved.owner===owner&&saved.expires>Date.now()&&saved.player.name===name
     if(r.s.story&&!returning&&data.create!==true)return reply('Solo story in progress.')
     if(!returning&&[...r.saved.values()].some(v=>v.expires>Date.now()&&v.player.name.toLowerCase()===name.toLowerCase()))return reply('Callsign reserved. Rejoin from your previous browser or choose a new name.')
     if(r.s.phase==='won'&&!returning)return reply('Campaign ended. Wait for the next lobby.')
@@ -98,6 +101,7 @@ io.on('connection',socket=>{
     token=randomUUID()
     p=returning?saved.player:{name,lives:5}
     if(returning)r.saved.delete(data.token)
+    r.owners.set(p,owner)
     p.id=socket.id
     if(!p.color||r.s.players.some(q=>q.color===p.color))p.color=palette.find(c=>!r.s.players.some(q=>q.color===c))
     if(!r.s.players.length)r.s.host=p.id
@@ -160,7 +164,9 @@ io.on('connection',socket=>{
   socket.on('action',()=>{
     if(!room||room.s.phase!=='playing'||Date.now()-lastAction<250)return
     lastAction=Date.now()
+    const lives=p.lives
     const before=p.level,event=use(room.floors,p)
+    if(p.lives>lives)socket.emit('checkpoint')
     if(before!==p.level)void reward(room.run,before)
     if(event){cue(room,event);finish(room);send(room)}
   })
@@ -182,9 +188,13 @@ setInterval(()=>{
     if(!s.players.length)continue
     s.elapsed+=dt
     for(const p of s.players)if(Date.now()-r.ai[p.id]>400)p.moving=p.running=false
-    for(const f of r.floors)if(f.players.length){
+    for(const f of r.floors)if(f.players.length||f.entity.active){
       f.pings=f.pings.filter(q=>q.until>f.elapsed)
-      cue(r,worlds[f.level].advance(f,r.ai[f.level],dt))
+      const brain=r.ai[f.level]
+      brain.dt=(brain.dt||0)+dt
+      if(!f.players.length&&brain.dt<.35)continue
+      cue(r,worlds[f.level].advance(f,brain,brain.dt))
+      brain.dt=0
     }
     for(const p of s.players)if(p.lives===0&&r.floors[p.level]?.elapsed>=p.retry){
       restart(r.floors,p);cue(r,['start',p.name+' restarted on Level 0'])

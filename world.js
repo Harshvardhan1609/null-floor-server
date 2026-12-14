@@ -96,7 +96,7 @@ function floor(){
     breakers.push({...pick(nearby.length?nearby:candidates),level})
   }
   const decoys=level===8?[{x:4,z:38,side:'W'},{x:72,z:38,side:'E'}]:[]
-  return {level,breakers,decoys,exit:level===4||level===8||level>=10?{x:38,z:4,side:'N'}:{x:38,z:72,side:'S'},entity:{...(level===4?{x:38,z:71}:center(points[8])),yaw:Math.PI,active:false},pings:[],elapsed:0}
+  return {level,breakers,decoys,exit:level===4||level===8||level>=10?{x:38,z:4,side:'N'}:{x:38,z:72,side:'S'},entity:{...center(pick(points.filter(i=>dist(center(i),{x:38,z:70})>21))),yaw:Math.random()*Math.PI*2,mode:'patrol',active:false},pings:[],elapsed:0}
 }
 function spawn(p,i){
   Object.assign(p,{x:36.6+i%3*1.4,z:70-Math.floor(i/3)*1.5,yaw:level===2?Math.PI/2:0,pitch:0,light:true,running:false,down:false})
@@ -128,12 +128,10 @@ function advance(s,ai,dt){
   s.elapsed+=dt
   for(const [i,p] of s.players.entries())if(p.down&&p.lives!==0&&s.elapsed>=p.retry){
     spawn(p,i);p.safe=s.elapsed+4;p.resets=(p.resets||0)+1
-    if(level===4&&s.players.length===1){Object.assign(s.entity,{x:38,z:71,active:false});ai.rest=s.elapsed+3;ai.next=0}
   }
   const cycle=s.elapsed%10
   if(level===7)s.beat=cycle<6?'dance':cycle<7?'warning':'freeze'
   const e=s.entity, live=s.players.filter(p=>!p.down&&!(p.safe>s.elapsed))
-  if(!live.length)return
   if(s.elapsed<[9,6,5,4,3,5,5,4,4,6,6,6,6,5,5,5,4,4,4,4][level]||s.elapsed<ai.rest)return
   e.active=true
   const watching=p=>{
@@ -145,15 +143,49 @@ function advance(s,ai,dt){
   if(e.frozen)return
   const power=s.breakers.filter(b=>b.on).length
   if(!ai.next||s.elapsed>=ai.next){
-    ai.next=s.elapsed+(level>=5?.18:.35)
-    const alert=p=>[p.running,false,p.light,p.moving,true,p.running||s.elapsed%14>9,true,s.beat==='freeze'&&p.moving,true,p.running||p.light,s.elapsed%12>8&&p.moving,p.light,p.running,s.elapsed%10>=7,true,p.moving,s.elapsed%10>=7||p.running,true,true,p.running||!p.light][level]
-    const score=p=>dist(p,e)-(alert(p)?28:0)
-    const target=live.filter(p=>level===4||level===6||level===8||(level===7?alert(p)||dist(p,e)<4:dist(p,e)<(alert(p)?58:6)||dist(p,e)<[22,40,15,14,0,24,0,0,19,20,19,26,17,22,12,16,28,28,24][level]&&clear(e,p,.05))).sort((a,b)=>score(a)-score(b))[0]
-    if(target){ai.goal={x:target.x,z:target.z};ai.until=s.elapsed+(level===7?2:4)}
-    if(!ai.goal||dist(e,ai.goal)<1||s.elapsed>ai.until){
-      ai.goal=center(pick(points));ai.until=s.elapsed+22;ai.patrol=true
+    ai.next=s.elapsed+.18
+    const wet=[3,9,14,16].includes(level)
+    const loudPhase=level===7&&s.beat==='freeze'||level===10&&s.elapsed%12>8
+    const lightHunter=[2,9,11].includes(level)
+    const visible=p=>{
+      const d=dist(e,p)
+      const range=[24,40,18,18,46,22,22,18,24,16,21,19,26,17,22,12,16,28,28,24][level]
+      if(d>range+(p.light&&lightHunter?17:level===19&&!p.light?14:0))return false
+      const facing=-Math.sin(e.yaw)*(p.x-e.x)-Math.cos(e.yaw)*(p.z-e.z)
+      return (d<1.22||facing>d*(level===1?.36:.53))&&clear(e,p,.04)
     }
-    if(target)ai.patrol=false
+    const seen=live.filter(visible).sort((a,b)=>dist(a,e)-dist(b,e))
+    const target=seen.find(p=>p===ai.focus)||seen[0]
+    let noise
+    if(!target){
+      for(const p of live){
+        const range=p.running?(wet?40:level===0?42:32):p.moving?(loudPhase?48:wet?12:level===15?17:0):0
+        if(!range||dist(p,e)>range)continue
+        const path=route(e,p)
+        const travel=clear(e,p,0)?dist(e,p):path?path.length*4+5:Infinity
+        if(travel<=range&&(!noise||travel<noise.travel))noise={p,travel}
+      }
+    }
+    ai.focus=target
+    if(target){
+      e.mode='chase';ai.goal={x:target.x,z:target.z};ai.until=s.elapsed+5
+    }else if(noise){
+      e.mode='investigate'
+      if(!ai.goal||!ai.listenAt||s.elapsed>=ai.listenAt){
+        ai.goal=center(cell(noise.p));ai.until=s.elapsed+7;ai.listenAt=s.elapsed+.65
+      }
+    }else if(e.mode==='chase'||e.mode==='investigate')e.mode='search'
+    if(!ai.goal||(!target&&(dist(e,ai.goal)<.8||s.elapsed>=ai.until))){
+      if(e.mode==='search'&&!ai.scanUntil){
+        ai.scanUntil=s.elapsed+2.2
+      }
+      if(e.mode==='search'&&s.elapsed<ai.scanUntil){
+        ai.step={x:e.x,z:e.z};e.yaw+=.52;return
+      }
+      ai.scanUntil=0;e.mode='patrol'
+      ai.goal=center(pick(points));ai.until=s.elapsed+26
+    }
+    if(target||noise)ai.scanUntil=0
     const path=route(e,ai.goal)||[]
     ai.step=[ai.goal,...path.reverse()].find(q=>clear(e,q,.24))||center(cell(e))
   }
@@ -161,16 +193,16 @@ function advance(s,ai,dt){
   if(d>.01){
     e.yaw=Math.atan2(e.x-q.x,e.z-q.z)
     const chase=[3.95,5.9,4.65,4.9,5.65,s.elapsed%14>9?6.6:4.5,4.45,7.2,s.alarm>s.elapsed?7:5.15,5.8,6.1,5.1,5.5,6.3,5.7,5.65,6.5,5.7,6,6.3][level]
-    const scale=Math.min(1,dt*(s.speed??1)*(ai.patrol?2.5:chase+power*.14)/d)
+    const scale=Math.min(1,dt*(s.speed??1)*(e.mode==='patrol'?2.35:e.mode==='chase'?chase+power*.14:3.95)/d)
     e.x+=(q.x-e.x)*scale;e.z+=(q.z-e.z)*scale
   }
   const victim=live.find(p=>dist(p,e)<1.22&&clear(e,p,0))
   if(victim){
+    victim.hit=true
     victim.lives=Math.max(0,(victim.lives??5)-1)
     victim.retry=s.elapsed+(victim.lives?12:4);victim.down=true;victim.running=false;victim.light=false
     ai.rest=s.elapsed+4;ai.next=0;ai.goal=null
-    Object.assign(e,center(pick(points.filter(i=>dist(center(i),victim)>32))),{active:false})
-    if(level===4)Object.assign(e,{x:38,z:71})
+    e.mode='patrol';ai.focus=null;ai.listenAt=ai.scanUntil=0
     return ['down',victim.name+' is down']
   }
 }
@@ -180,7 +212,7 @@ export const worlds=maps.map(rules)
 export function begin(players){
   const floors=worlds.map(w=>({...w.floor(),players:[]}))
   players.forEach((p,i)=>{
-    Object.assign(p,{level:0,lives:5,safe:0,resets:0,moving:false})
+    Object.assign(p,{level:0,lives:5,hit:false,checked:[],safe:0,resets:0,moving:false})
     worlds[0].spawn(p,i);floors[0].players.push(p)
   })
   return floors
@@ -190,6 +222,11 @@ export function use(floors,p){
   const s=floors[p.level],event=worlds[p.level].interact(s,p)
   if(event?.[0]!=='advance')return event
   s.players=s.players.filter(q=>q!==p)
+  p.checked??=[]
+  const bonus=!p.hit&&p.lives<5&&!p.checked.includes(p.level)
+  if(bonus)p.lives++
+  if(!p.checked.includes(p.level))p.checked.push(p.level)
+  p.hit=false
   p.level=s.next??(p.level+1)
   if(p.level===maps.length)return ['win',p.name+' escaped']
   const dest=floors[p.level]
@@ -200,7 +237,7 @@ export function use(floors,p){
 export function restart(floors,p){
   const f=floors[p.level]
   f.players=f.players.filter(q=>q!==p)
-  Object.assign(p,{level:0,lives:5,resets:(p.resets||0)+1,moving:false,safe:floors[0].elapsed+6})
+  Object.assign(p,{level:0,lives:5,hit:false,resets:(p.resets||0)+1,moving:false,safe:floors[0].elapsed+6})
   worlds[0].spawn(p,floors[0].players.length)
   floors[0].players.push(p)
 }
