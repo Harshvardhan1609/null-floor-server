@@ -1,10 +1,10 @@
 import express from 'express'
 import {createServer} from 'node:http'
 import {Server} from 'socket.io'
-import {randomInt} from 'node:crypto'
+import {randomInt,randomUUID} from 'node:crypto'
 import {MongoClient} from 'mongodb'
 import {networkInterfaces} from 'node:os'
-import {maps,worlds,begin,use,dist} from './world.js'
+import {maps,worlds,begin,use,dist,restart} from './world.js'
 const app=express(),server=createServer(app),io=new Server(server,{maxHttpBufferSize:32768,cors:{origin:'https://null-floor-backrooms.netlify.app'}})
 const rooms=new Map(),alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const palette=['#ffd351','#7ee5cc','#ff8e70','#bba0ff','#88caff','#ff9fcc']
@@ -20,11 +20,11 @@ if(process.env.MONGODB_URI){
 }
 app.use(express.static('public'))
 app.use('/three',express.static('node_modules/three/build'))
-app.get('/health',(_,res)=>res.json({database:dbStatus,floors:maps.length}))
+app.get('/health',(_,res)=>res.json({database:dbStatus,floors:maps.length,radio:2}))
 function send(r,volatile=false){
   const s=r.s
   if(s.phase!=='playing')return io.to(s.code).emit('state',s)
-  const crew=s.players.map(({id,name,level,down,color,mic})=>({id,name,level,down,color,mic}))
+  const crew=s.players.map(({id,name,level,down,color,mic,lives})=>({id,name,level,down,color,mic,lives}))
   for(const p of s.players){
     const out=io.to(p.id)
     const view=p.level===maps.length?{phase:'escaped',players:crew,level:maps.length}:r.floors[p.level]
@@ -47,7 +47,7 @@ function cue(r,event){
   }
 }
 io.on('connection',socket=>{
-  let room,p,moved=0,credit=.35,lastPing=0,lastAction=0,lastJoin=0,packets=0,epoch=0
+  let token,room,p,moved=0,credit=.35,lastPing=0,lastAction=0,lastJoin=0,packets=0,epoch=0
   socket.use((_,next)=>{
     if(Date.now()-epoch>1000){epoch=Date.now();packets=0}
     if(++packets>160)return socket.disconnect(true)
@@ -59,13 +59,17 @@ io.on('connection',socket=>{
     socket.leave(s.code)
     if(room.floors)for(const f of room.floors)f.players=f.players.filter(q=>q!==p)
     s.players=s.players.filter(q=>q!==p)
-    if(!s.players.length)rooms.delete(s.code)
+    p.mic=p.running=p.moving=false
+    if(room.ai)delete room.ai[p.id]
+    if(room.saved.size>=24)room.saved.delete(room.saved.keys().next().value)
+    room.saved.set(token,{player:p,expires:Date.now()+1800000})
+    if(!s.players.length)room.emptySince=Date.now()
     else{
       s.host=s.players[0].id
       io.to(s.code).emit('cue','leave',p.name+' left')
       finish(room);send(room)
     }
-    room=p=null
+    room=p=null;lastJoin=0
   }
   socket.on('leave',leave);socket.on('disconnect',leave)
   socket.on('enter',(data,reply)=>{
@@ -77,28 +81,45 @@ io.on('connection',socket=>{
     let code=String(data?.code??'').trim().toUpperCase()
     if(data?.create===true){
       do{code=Array.from({length:6},()=>alphabet[randomInt(alphabet.length)]).join('')}while(rooms.has(code))
-      rooms.set(code,{s:{code,host:socket.id,phase:'lobby',players:[]}})
+      rooms.set(code,{saved:new Map(),s:{code,host:socket.id,phase:'lobby',players:[]}})
     }
     const r=rooms.get(code)
     if(!r)return reply('Room not found. Check the code.')
-    if(r.s.phase!=='lobby')return reply('This crew has already started.')
+    const saved=r.saved.get(data?.token)
+    const returning=saved&&saved.expires>Date.now()&&saved.player.name===name
+    if(!returning&&[...r.saved.values()].some(v=>v.expires>Date.now()&&v.player.name.toLowerCase()===name.toLowerCase()))return reply('Callsign reserved. Rejoin from your previous browser or choose a new name.')
+    if(r.s.phase==='won'&&!returning)return reply('Campaign ended. Wait for the next lobby.')
     if(r.s.players.length>=6)return reply('Room full. Six players maximum.')
     if(r.s.players.some(q=>q.name.toLowerCase()===name.toLowerCase()))return reply('Callsign already in use.')
     room=r
-    p={id:socket.id,name,color:palette.find(c=>!r.s.players.some(q=>q.color===c))}
+    token=randomUUID()
+    p=returning?saved.player:{name,lives:5}
+    if(returning)r.saved.delete(data.token)
+    p.id=socket.id
+    if(!p.color||r.s.players.some(q=>q.color===p.color))p.color=palette.find(c=>!r.s.players.some(q=>q.color===c))
+    if(!r.s.players.length)r.s.host=p.id
+    if(r.s.phase==='playing'){
+      if(!returning){
+        Object.assign(p,{level:0,resets:0});worlds[0].spawn(p,r.floors[0].players.length)
+        r.size=Math.min(6,r.size+1)
+      }
+      if(p.level<maps.length){
+        const f=r.floors[p.level];p.safe=f.elapsed+5;f.players.push(p)
+      }
+    }
     r.s.players.push(p);socket.join(code)
-    reply(null,maps);send(r);socket.to(code).emit('cue','join',name+' joined')
+    reply(null,maps,token,code);send(r);socket.to(code).emit('cue','join',name+' joined')
   })
   socket.on('start',()=>{
     if(!room||room.s.host!==socket.id||room.s.phase==='playing')return
-    room.ai=maps.map(()=>({}));room.size=room.s.players.length
+    room.saved.clear();room.ai=maps.map(()=>({}));room.size=room.s.players.length
     room.floors=begin(room.s.players)
     Object.assign(room.s,{phase:'playing',elapsed:0})
     send(room);cue(room,['start','Find the three red breakers'])
   })
   socket.on('lobby',()=>{
     if(room&&room.s.host===socket.id&&['won','lost'].includes(room.s.phase)){
-      room.s.phase='lobby';send(room)
+      room.saved.clear();room.s.phase='lobby';send(room)
     }
   })
   let lastText=0
@@ -111,9 +132,11 @@ io.on('connection',socket=>{
     if(!room)return
     p.mic=value===true;send(room)
   })
-  socket.on('signal',msg=>{
-    if(!room||!p.mic||!room.s.players.some(q=>q.id===msg?.to&&q.mic&&q!==p))return
-    io.to(msg.to).emit('signal',{from:p.id,data:msg.data})
+  let voiceWindow=0,frames=0
+  socket.on('voice',data=>{
+    if(!room||!p?.mic||!Buffer.isBuffer(data)||data.length!==480)return
+    if(Date.now()-voiceWindow>=1000){frames=0;voiceWindow=Date.now()}
+    if(++frames<=32)socket.to(room.s.code).emit('voice',p.id,data)
   })
   socket.on('input',v=>{
     if(!room||room.s.phase!=='playing'||p.level===maps.length||p.down||!v||v.level!==p.level||![v.x,v.z,v.yaw,v.pitch].every(Number.isFinite))return
@@ -145,15 +168,26 @@ setInterval(()=>{
   for(const r of rooms.values()){
     const s=r.s
     if(s.phase!=='playing')continue
+    if(!s.players.length)continue
     s.elapsed+=dt
     for(const p of s.players)if(Date.now()-r.ai[p.id]>400)p.moving=p.running=false
     for(const f of r.floors)if(f.players.length){
       f.pings=f.pings.filter(q=>q.until>f.elapsed)
       cue(r,worlds[f.level].advance(f,r.ai[f.level],dt))
     }
+    for(const p of s.players)if(p.lives===0&&r.floors[p.level]?.elapsed>=p.retry){
+      restart(r.floors,p);cue(r,['start',p.name+' restarted on Level 0'])
+    }
     send(r,true)
   }
 },50)
+setInterval(()=>{
+  const now=Date.now()
+  for(const [code,r] of rooms){
+    for(const [k,v] of r.saved)if(v.expires<=now)r.saved.delete(k)
+    if(!r.s.players.length&&now-r.emptySince>1800000)rooms.delete(code)
+  }
+},30000).unref()
 server.listen(Number(process.env.PORT||4317),'0.0.0.0',()=>{
   console.log('NULL FLOOR http://localhost:'+server.address().port)
   for(const net of Object.values(networkInterfaces()).flat())if(net.family==='IPv4'&&!net.internal)console.log('LAN http://'+net.address+':'+server.address().port)
