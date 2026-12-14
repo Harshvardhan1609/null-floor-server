@@ -1,0 +1,154 @@
+const original={tile:4,grid:[
+'###################',
+'#.....#.....#.....#',
+'#..#..#.###....#..#',
+'#..#........#..#..#',
+'#.####..#...##.##.#',
+'#.....#.###.......#',
+'###.#.#.....#..#..#',
+'#...#...#..##.###.#',
+'#.#.###.#.........#',
+'#.#.....###..#..#.#',
+'#...#.#....#.#.##.#',
+'###.#.##.#.#......#',
+'#...#....#...####.#',
+'#.#...##.###....#.#',
+'#.###..#....#.#...#',
+'#....#...#..#.###.#',
+'#..#...#...#......#',
+'#....#.......#..#.#',
+'###################']}
+export const maps=[original,...[1,2,3,4].map(level=>({tile:4,grid:Array.from({length:19},(_,z)=>Array.from({length:19},(_,x)=>{
+  if(!x||!z||x===18||z===18)return '#'
+  if(level===4){
+    if(z%4===1||z%4===0)return x>=7&&x<=11?'.':'#'
+    return Math.abs(x-(Math.floor(z/4)%2?7:11))<=1?'.':'#'
+  }
+  if(z===17||z===1||x===1||x===17)return '.'
+  if(level===1)return z%3===0&&(x%4===0||z%6===0&&x%4===1)?'#':'.'
+  if(level===2)return x%3===0&&z%6!==(x%2?2:5)?'#':'.'
+  return z%4===0&&x%5!==Math.floor(z/4)||x%4===0&&z%4===2?'#':'.'
+}).join(''))}))].map((m,level)=>({...m,level}))
+export const dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z)
+function rules(map){
+const level=map.level
+const cell=p=>Math.floor(p.z/4)*19+Math.floor(p.x/4)
+const center=i=>({x:i%19*4+2,z:Math.floor(i/19)*4+2})
+const free=i=>map.grid[Math.floor(i/19)]?.[i%19]==='.'
+const points=Array.from({length:361},(_,i)=>i).filter(free)
+const pick=a=>a[Math.floor(Math.random()*a.length)]
+function clear(a,b,r=.319){
+  const n=Math.ceil(dist(a,b)*8)||1
+  for(let i=1;i<=n;i++){
+    const x=a.x+(b.x-a.x)*i/n,z=a.z+(b.z-a.z)*i/n
+    for(const dx of [-r,r])for(const dz of [-r,r])
+      if(map.grid[Math.floor((z+dz)/4)]?.[Math.floor((x+dx)/4)]!=='.')return false
+  }
+  return true
+}
+function route(a,b){
+  const start=cell(a), end=cell(b),queue=[start],prev=new Map([[start,null]])
+  for(const i of queue){
+    if(i===end){
+      const result=[]
+      for(let k=i;k!==start;k=prev.get(k))result.unshift(center(k))
+      return result
+    }
+    for(const j of [i+1,i-1,i+19,i-19])if(free(j)&&!prev.has(j)){
+      prev.set(j,i);queue.push(j)
+    }
+  }
+  return null
+}
+function floor(){
+  const faces=[]
+  for(const i of points)for(const [d,side,x,z] of [[1,'E',2,0],[-1,'W',-2,0],[19,'S',0,2],[-19,'N',0,-2]]){
+    if(!free(i+d))faces.push({x:center(i).x+x,z:center(i).z+z,side,on:false})
+  }
+  const breakers=[]
+  for(const [x,z] of [[12,46],[20,12],[62,22],[62,58],[38,36]].slice(0,[3,4,4,5,0][level])){
+    breakers.push(pick(faces.filter(f=>dist(f,{x,z})<12&&breakers.every(b=>dist(f,b)>12))))
+  }
+  return {level,breakers,exit:level===4?{x:38,z:4,side:'N'}:{x:38,z:72,side:'S'},entity:{...(level===4?{x:38,z:71}:center(points[8])),yaw:Math.PI,active:false},pings:[],elapsed:0}
+}
+function spawn(p,i){
+  Object.assign(p,{x:36.6+i%3*1.4,z:70-Math.floor(i/3)*1.5,yaw:level===2?Math.PI/2:0,pitch:0,light:true,running:false,down:false})
+}
+function interact(s,p){
+  if(p.down)return
+  const mate=s.players.find(q=>q.down&&dist(q,p)<2.6&&clear(p,q,0))
+  if(mate){mate.down=false;mate.safe=s.elapsed+3;mate.light=true;return ['revive',p.name+' revived '+mate.name]}
+  const box=s.breakers.find(b=>!b.on&&dist(p,b)<3&&facing(p,b))
+  if(box){
+    box.on=true
+    return s.breakers.every(b=>b.on)?['unlock','Lift online • Use it individually']:['breaker',p.name+' restored a breaker']
+  }
+  if(dist(p,s.exit)<3&&s.breakers.every(b=>b.on)){
+    return ['advance']
+  }
+}
+function facing(p,b){
+  return ({N:p.z>b.z,S:p.z<b.z,E:p.x<b.x,W:p.x>b.x})[b.side]
+}
+function advance(s,ai,dt){
+  s.elapsed+=dt
+  for(const [i,p] of s.players.entries())if(p.down&&s.elapsed>=p.retry){
+    spawn(p,i);p.safe=s.elapsed+4;p.resets=(p.resets||0)+1
+    if(level===4&&s.players.length===1){Object.assign(s.entity,{x:38,z:71,active:false});ai.rest=s.elapsed+3;ai.next=0}
+  }
+  const e=s.entity, live=s.players.filter(p=>!p.down&&!(p.safe>s.elapsed))
+  if(!live.length)return
+  if(s.elapsed<[9,6,5,4,3][level]||s.elapsed<ai.rest)return
+  e.active=true
+  const power=s.breakers.filter(b=>b.on).length
+  if(!ai.next||s.elapsed>=ai.next){
+    ai.next=s.elapsed+.35
+    const alert=p=>[p.running,false,p.light,p.moving,true][level]
+    const score=p=>dist(p,e)-(alert(p)?28:0)
+    const target=live.filter(p=>level===4||dist(p,e)<(alert(p)?58:6)||dist(p,e)<[22,40,15,14][level]&&clear(e,p,.05)).sort((a,b)=>score(a)-score(b))[0]
+    if(target){ai.goal={x:target.x,z:target.z};ai.until=s.elapsed+4}
+    if(!ai.goal||dist(e,ai.goal)<1||s.elapsed>ai.until){
+      ai.goal=center(pick(points));ai.until=s.elapsed+22;ai.patrol=true
+    }
+    if(target)ai.patrol=false
+    const path=route(e,ai.goal)||[]
+    ai.step=[ai.goal,...path.reverse()].find(q=>clear(e,q,.24))||center(cell(e))
+  }
+  const q=ai.step,d=dist(q,e)
+  if(d>.01){
+    e.yaw=Math.atan2(e.x-q.x,e.z-q.z)
+    const scale=Math.min(1,dt*(ai.patrol?2.5:[3.95,5.9,4.65,4.9,5.65][level]+power*.14)/d)
+    e.x+=(q.x-e.x)*scale;e.z+=(q.z-e.z)*scale
+  }
+  const victim=live.find(p=>dist(p,e)<1.22&&clear(e,p,0))
+  if(victim){
+    victim.retry=s.elapsed+12;victim.down=true;victim.running=false;victim.light=false
+    ai.rest=s.elapsed+4;ai.next=0;ai.goal=null
+    Object.assign(e,center(pick(points.filter(i=>dist(center(i),victim)>32))),{active:false})
+    if(level===4)Object.assign(e,{x:38,z:71})
+    return ['down',victim.name+' is down']
+  }
+}
+return {floor,spawn,advance,interact,route,clear}
+}
+export const worlds=maps.map(rules)
+export function begin(players){
+  const floors=worlds.map(w=>({...w.floor(),players:[]}))
+  players.forEach((p,i)=>{
+    Object.assign(p,{level:0,safe:0,resets:0,moving:false})
+    worlds[0].spawn(p,i);floors[0].players.push(p)
+  })
+  return floors
+}
+export function use(floors,p){
+  if(p.level>=5)return
+  const s=floors[p.level],event=worlds[p.level].interact(s,p)
+  if(event?.[0]!=='advance')return event
+  s.players=s.players.filter(q=>q!==p)
+  p.level++
+  if(p.level===5)return ['win',p.name+' escaped']
+  const dest=floors[p.level]
+  worlds[p.level].spawn(p,dest.players.length)
+  p.safe=dest.elapsed+3;dest.players.push(p)
+  return ['start',p.name+' reached floor '+(p.level+1)]
+}
