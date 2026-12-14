@@ -20,19 +20,19 @@ if(process.env.MONGODB_URI){
 }
 app.use(express.static('public'))
 app.use('/three',express.static('node_modules/three/build'))
-app.get('/health',(_,res)=>res.json({database:dbStatus}))
+app.get('/health',(_,res)=>res.json({database:dbStatus,floors:maps.length}))
 function send(r,volatile=false){
   const s=r.s
   if(s.phase!=='playing')return io.to(s.code).emit('state',s)
   const crew=s.players.map(({id,name,level,down,color,mic})=>({id,name,level,down,color,mic}))
   for(const p of s.players){
     const out=io.to(p.id)
-    const view=p.level===5?{phase:'escaped',players:crew,level:5}:r.floors[p.level]
+    const view=p.level===maps.length?{phase:'escaped',players:crew,level:maps.length}:r.floors[p.level]
     ;(volatile?out.volatile:out).emit('state',{...s,...view,crew,total:s.elapsed})
   }
 }
 function finish(r){
-  if(r.s.phase==='playing'&&r.s.players.every(p=>p.level===5)){
+  if(r.s.phase==='playing'&&r.s.players.every(p=>p.level===maps.length)){
     r.s.phase='won';cue(r,['win','Entire crew escaped'])
   }
 }
@@ -42,7 +42,7 @@ function cue(r,event){
   const s=r.s
   if(s.phase==='won'||s.phase==='lost'){
     send(r)
-    runs?.insertOne({endedAt:new Date(),result:s.phase,seconds:Math.round(s.elapsed),size:r.size,standing:s.players.filter(p=>!p.down).length,breakers:16,levels:5})
+    runs?.insertOne({endedAt:new Date(),result:s.phase,seconds:Math.round(s.elapsed),size:r.size,standing:s.players.filter(p=>!p.down).length,objectives:r.floors.reduce((n,f)=>n+f.breakers.length,0),levels:maps.length})
       .catch(e=>console.error('Run save failed',e.name,e.code))
   }
 }
@@ -116,7 +116,7 @@ io.on('connection',socket=>{
     io.to(msg.to).emit('signal',{from:p.id,data:msg.data})
   })
   socket.on('input',v=>{
-    if(!room||room.s.phase!=='playing'||p.level===5||p.down||!v||v.level!==p.level||![v.x,v.z,v.yaw,v.pitch].every(Number.isFinite))return
+    if(!room||room.s.phase!=='playing'||p.level===maps.length||p.down||!v||v.level!==p.level||![v.x,v.z,v.yaw,v.pitch].every(Number.isFinite))return
     const now=Date.now(),d=dist(p,v)
     credit=Math.min(1.8,credit+(now-moved)*(v.running?.0065:.00365));moved=now
     if(d>credit||!worlds[p.level].clear(p,v))return socket.emit('correct',{level:p.level,x:p.x,z:p.z})
@@ -131,7 +131,7 @@ io.on('connection',socket=>{
     if(event){cue(room,event);finish(room);send(room)}
   })
   socket.on('pingHere',()=>{
-    if(!room||room.s.phase!=='playing'||p.level===5||Date.now()-lastPing<1500)return
+    if(!room||room.s.phase!=='playing'||p.level===maps.length||Date.now()-lastPing<1500)return
     lastPing=Date.now()
     const s=room.floors[p.level]
     s.pings=s.pings.filter(q=>q.name!==p.name)
