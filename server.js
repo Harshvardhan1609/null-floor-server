@@ -1,3 +1,4 @@
+import {accounts,status} from './accounts.js'
 import express from 'express'
 import {createServer} from 'node:http'
 import {Server} from 'socket.io'
@@ -20,7 +21,7 @@ if(process.env.MONGODB_URI){
 }
 app.use(express.static('public'))
 app.use('/three',express.static('node_modules/three/build'))
-app.get('/health',(_,res)=>res.json({database:dbStatus,floors:maps.length,radio:2}))
+app.get('/health',(_,res)=>res.json({accounts:status,database:dbStatus,floors:maps.length,radio:2}))
 function send(r,volatile=false){
   const s=r.s
   if(s.phase!=='playing')return io.to(s.code).emit('state',s)
@@ -48,6 +49,7 @@ function cue(r,event){
 }
 io.on('connection',socket=>{
   let token,room,p,moved=0,credit=.35,lastPing=0,lastAction=0,lastJoin=0,packets=0,epoch=0
+  const reward=accounts(socket,()=>!!room)
   socket.use((_,next)=>{
     if(Date.now()-epoch>1000){epoch=Date.now();packets=0}
     if(++packets>160)return socket.disconnect(true)
@@ -81,12 +83,13 @@ io.on('connection',socket=>{
     let code=String(data?.code??'').trim().toUpperCase()
     if(data?.create===true){
       do{code=Array.from({length:6},()=>alphabet[randomInt(alphabet.length)]).join('')}while(rooms.has(code))
-      rooms.set(code,{saved:new Map(),s:{code,host:socket.id,phase:'lobby',players:[]}})
+      rooms.set(code,{saved:new Map(),s:{code,story:data.story===true,shuffle:!data.story&&data.shuffle===true,difficulty:['easy','nightmare'].includes(data.difficulty)?data.difficulty:'normal',host:socket.id,phase:'lobby',players:[]}})
     }
     const r=rooms.get(code)
     if(!r)return reply('Room not found. Check the code.')
     const saved=r.saved.get(data?.token)
     const returning=saved&&saved.expires>Date.now()&&saved.player.name===name
+    if(r.s.story&&!returning&&data.create!==true)return reply('Solo story in progress.')
     if(!returning&&[...r.saved.values()].some(v=>v.expires>Date.now()&&v.player.name.toLowerCase()===name.toLowerCase()))return reply('Callsign reserved. Rejoin from your previous browser or choose a new name.')
     if(r.s.phase==='won'&&!returning)return reply('Campaign ended. Wait for the next lobby.')
     if(r.s.players.length>=6)return reply('Room full. Six players maximum.')
@@ -114,6 +117,13 @@ io.on('connection',socket=>{
     if(!room||room.s.host!==socket.id||room.s.phase==='playing')return
     room.saved.clear();room.ai=maps.map(()=>({}));room.size=room.s.players.length
     room.floors=begin(room.s.players)
+    room.run=randomUUID()
+    const order=maps.map(m=>m.level)
+    if(room.s.shuffle)for(let i=order.length-2;i>1;i--){
+      const j=randomInt(1,i+1)
+      ;[order[i],order[j]]=[order[j],order[i]]
+    }
+    order.forEach((id,i)=>Object.assign(room.floors[id],{next:order[i+1]??maps.length,speed:{easy:.72,normal:1,nightmare:1.19}[room.s.difficulty]}))
     Object.assign(room.s,{phase:'playing',elapsed:0})
     send(room);cue(room,['start','Find the three red breakers'])
   })
@@ -129,7 +139,7 @@ io.on('connection',socket=>{
     io.to(room.s.code).emit('chat',{name:p.name,text:text.trim().slice(0,180),level:p.level})
   })
   socket.on('mic',value=>{
-    if(!room)return
+    if(!room||room.s.story||p.mic===(value===true))return
     p.mic=value===true;send(room)
   })
   let voiceWindow=0,frames=0
@@ -150,7 +160,8 @@ io.on('connection',socket=>{
   socket.on('action',()=>{
     if(!room||room.s.phase!=='playing'||Date.now()-lastAction<250)return
     lastAction=Date.now()
-    const event=use(room.floors,p)
+    const before=p.level,event=use(room.floors,p)
+    if(before!==p.level)void reward(room.run,before)
     if(event){cue(room,event);finish(room);send(room)}
   })
   socket.on('pingHere',()=>{

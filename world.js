@@ -18,13 +18,29 @@ const original={tile:4,grid:[
 '#..#...#...#......#',
 '#....#.......#..#.#',
 '###################']}
-export const maps=[original,...[1,2,3,4,5,6,7,8,9,10].map(level=>({tile:4,grid:Array.from({length:19},(_,z)=>Array.from({length:19},(_,x)=>{
+export const maps=[original,...[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19].map(level=>({tile:4,grid:Array.from({length:19},(_,z)=>Array.from({length:19},(_,x)=>{
   if(!x||!z||x===18||z===18)return '#'
   if(level===4){
     if(z%4===1||z%4===0)return x>=7&&x<=11?'.':'#'
     return Math.abs(x-(Math.floor(z/4)%2?7:11))<=1?'.':'#'
   }
   if(z===17||z===1||x===1||x===17)return '.'
+  if(level>=11){
+    if(x===9&&z>=14)return '.'
+    const ring=Math.max(Math.abs(x-9),Math.abs(z-9))
+    const wall=[
+      x%3===0&&z%6!==x%5,
+      Math.abs(x-9)>2&&z%3===0&&x%4!==0,
+      z%3===0&&(x+z)%5!==0,
+      ring%3===1&&x!==9&&z!==9,
+      x%4===0&&z%4!==2||z%4===0&&x%4===1,
+      (x+z)%5===0&&x%3!==0,
+      z%2===0&&Math.abs(x-9)!==z%7&&x!==9,
+      x%2===0&&z%4!==x%3,
+      ring%2===0&&ring>0&&(ring%4?x!==9:z!==9)
+    ][level-11]
+    return wall?'#':'.'
+  }
   if(level===9)return (x===5||x===13)&&z%5!==3||z%4===0&&x%4===0?'#':'.'
   if(level===10&&x===9&&z>=13)return '.'
   if(level===10)return z%2===0&&x!==2&&x!==16&&x!==(z%4?11:7)?'#':'.'
@@ -74,13 +90,13 @@ function floor(){
     if(!free(i+d))faces.push({x:center(i).x+x,z:center(i).z+z,side,on:false})
   }
   const breakers=[]
-  for(const [x,z] of [[12,46],[20,12],[62,22],[62,58],[38,36]].slice(0,[3,4,4,5,0,3,3,4,3,4,3][level])){
+  for(const [x,z] of [[12,46],[20,12],[62,22],[62,58],[38,36]].slice(0,[3,4,4,5,0,3,3,4,3,4,3,4,3,5,4,3,4,4,5,5][level])){
     const candidates=faces.filter(f=>(level!==8||Math.abs(f.z-38)>5||Math.abs(f.x-38)<27)&&dist(f,{x:38,z:72})>5&&dist(f,{x:38,z:4})>5&&breakers.every(b=>dist(f,b)>12))
     const nearby=candidates.filter(f=>dist(f,{x,z})<12)
     breakers.push({...pick(nearby.length?nearby:candidates),level})
   }
   const decoys=level===8?[{x:4,z:38,side:'W'},{x:72,z:38,side:'E'}]:[]
-  return {level,breakers,decoys,exit:level===4||level===8||level===10?{x:38,z:4,side:'N'}:{x:38,z:72,side:'S'},entity:{...(level===4?{x:38,z:71}:center(points[8])),yaw:Math.PI,active:false},pings:[],elapsed:0}
+  return {level,breakers,decoys,exit:level===4||level===8||level>=10?{x:38,z:4,side:'N'}:{x:38,z:72,side:'S'},entity:{...(level===4?{x:38,z:71}:center(points[8])),yaw:Math.PI,active:false},pings:[],elapsed:0}
 }
 function spawn(p,i){
   Object.assign(p,{x:36.6+i%3*1.4,z:70-Math.floor(i/3)*1.5,yaw:level===2?Math.PI/2:0,pitch:0,light:true,running:false,down:false})
@@ -95,9 +111,11 @@ function interact(s,p){
     return ['danger',p.name+' woke the Archivist • False exit']
   }
   if(box){
-    if(level===5&&s.breakers.find(b=>!b.on)!==box)return ['danger','Hotel • Collect the numbered keys in order']
+    if([5,12,19].includes(level)&&s.breakers.find(b=>!b.on)!==box)return ['danger','Activate the numbered stations in order']
+    if([11,15,18].includes(level)&&p.light)return ['danger','Switch off your flashlight first']
+    if([13,16].includes(level)&&s.elapsed%10>=7)return ['danger','Wait for the surge to pass']
     box.on=true
-    return s.breakers.every(b=>b.on)?['unlock','Lift online • Use it individually']:['breaker',p.name+[' restored a breaker',' collected a key',' restored a beacon',' popped a balloon',' verified a terminal',' isolated a pump',' restored the signal'][Math.max(0,level-4)]]
+    return s.breakers.every(b=>b.on)?['unlock','Lift online • Use it individually']:['breaker',p.name+[' restored a breaker',' collected a key',' restored a beacon',' popped a balloon',' verified a terminal',' isolated a pump',' restored the signal',...Array(9).fill(' activated a station')][Math.max(0,level-4)]]
   }
   if(dist(p,s.exit)<3&&s.breakers.every(b=>b.on)){
     return ['advance']
@@ -116,21 +134,21 @@ function advance(s,ai,dt){
   if(level===7)s.beat=cycle<6?'dance':cycle<7?'warning':'freeze'
   const e=s.entity, live=s.players.filter(p=>!p.down&&!(p.safe>s.elapsed))
   if(!live.length)return
-  if(s.elapsed<[9,6,5,4,3,5,5,4,4,6,6][level]||s.elapsed<ai.rest)return
+  if(s.elapsed<[9,6,5,4,3,5,5,4,4,6,6,6,6,5,5,5,4,4,4,4][level]||s.elapsed<ai.rest)return
   e.active=true
   const watching=p=>{
     const d=dist(p,e)
     return d<19&&(-Math.sin(p.yaw)*(e.x-p.x)-Math.cos(p.yaw)*(e.z-p.z))*Math.cos(p.pitch)>d*(level===6?.935:.81)&&clear(p,e,.08)
   }
-  e.frozen=(level===6&&live.some(p=>p.light&&watching(p)))||
-    (level===8&&!(s.alarm>s.elapsed)&&live.some(watching))
+  e.frozen=([6,14,18].includes(level)&&live.some(p=>p.light&&watching(p)))||
+    ([8,17].includes(level)&&!(s.alarm>s.elapsed)&&live.some(watching))
   if(e.frozen)return
   const power=s.breakers.filter(b=>b.on).length
   if(!ai.next||s.elapsed>=ai.next){
     ai.next=s.elapsed+(level>=5?.18:.35)
-    const alert=p=>[p.running,false,p.light,p.moving,true,p.running||s.elapsed%14>9,true,s.beat==='freeze'&&p.moving,true,p.running||p.light,s.elapsed%12>8&&p.moving][level]
+    const alert=p=>[p.running,false,p.light,p.moving,true,p.running||s.elapsed%14>9,true,s.beat==='freeze'&&p.moving,true,p.running||p.light,s.elapsed%12>8&&p.moving,p.light,p.running,s.elapsed%10>=7,true,p.moving,s.elapsed%10>=7||p.running,true,true,p.running||!p.light][level]
     const score=p=>dist(p,e)-(alert(p)?28:0)
-    const target=live.filter(p=>level===4||level===6||level===8||(level===7?alert(p)||dist(p,e)<4:dist(p,e)<(alert(p)?58:6)||dist(p,e)<[22,40,15,14,0,24,0,0,19,20][level]&&clear(e,p,.05))).sort((a,b)=>score(a)-score(b))[0]
+    const target=live.filter(p=>level===4||level===6||level===8||(level===7?alert(p)||dist(p,e)<4:dist(p,e)<(alert(p)?58:6)||dist(p,e)<[22,40,15,14,0,24,0,0,19,20,19,26,17,22,12,16,28,28,24][level]&&clear(e,p,.05))).sort((a,b)=>score(a)-score(b))[0]
     if(target){ai.goal={x:target.x,z:target.z};ai.until=s.elapsed+(level===7?2:4)}
     if(!ai.goal||dist(e,ai.goal)<1||s.elapsed>ai.until){
       ai.goal=center(pick(points));ai.until=s.elapsed+22;ai.patrol=true
@@ -142,8 +160,8 @@ function advance(s,ai,dt){
   const q=ai.step,d=dist(q,e)
   if(d>.01){
     e.yaw=Math.atan2(e.x-q.x,e.z-q.z)
-    const chase=[3.95,5.9,4.65,4.9,5.65,s.elapsed%14>9?6.6:4.5,4.45,7.2,s.alarm>s.elapsed?7:5.15,5.8,6.1][level]
-    const scale=Math.min(1,dt*(ai.patrol?2.5:chase+power*.14)/d)
+    const chase=[3.95,5.9,4.65,4.9,5.65,s.elapsed%14>9?6.6:4.5,4.45,7.2,s.alarm>s.elapsed?7:5.15,5.8,6.1,5.1,5.5,6.3,5.7,5.65,6.5,5.7,6,6.3][level]
+    const scale=Math.min(1,dt*(s.speed??1)*(ai.patrol?2.5:chase+power*.14)/d)
     e.x+=(q.x-e.x)*scale;e.z+=(q.z-e.z)*scale
   }
   const victim=live.find(p=>dist(p,e)<1.22&&clear(e,p,0))
@@ -172,7 +190,7 @@ export function use(floors,p){
   const s=floors[p.level],event=worlds[p.level].interact(s,p)
   if(event?.[0]!=='advance')return event
   s.players=s.players.filter(q=>q!==p)
-  p.level++
+  p.level=s.next??(p.level+1)
   if(p.level===maps.length)return ['win',p.name+' escaped']
   const dest=floors[p.level]
   worlds[p.level].spawn(p,dest.players.length)
